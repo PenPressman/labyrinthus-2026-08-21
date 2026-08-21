@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+    <title>Daily Lantern Maze</title>
+    <style>
+      :root {
+        --ink: #f4e9d0;
+        --dim: #8a7a5c;
+        --glow: #ffcf6b;
+        --bg-top: #14121d;
+        --bg-bot: #241b2c;
+      }
+      * { box-sizing: border-box; }
+      html, body { margin: 0; height: 100%; }
+      body {
+        background: radial-gradient(circle at 50% 0%, var(--bg-bot), var(--bg-top));
+        color: var(--ink);
+        font-family: "Georgia", "Times New Roman", serif;
+        min-height: 100%;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        padding: 18px 14px 40px;
+        -webkit-tap-highlight-color: transparent;
+      }
+      h1 {
+        font-size: 1.5rem;
+        letter-spacing: 0.5px;
+        margin: 4px 0 2px;
+        text-shadow: 0 0 18px rgba(255, 207, 107, 0.35);
+      }
+      .sub { color: var(--dim); font-size: 0.85rem; margin-bottom: 12px; }
+      .hud {
+        display: flex;
+        gap: 22px;
+        margin-bottom: 10px;
+        font-size: 0.95rem;
+      }
+      .hud b { color: var(--glow); font-weight: normal; }
+      canvas {
+        background: #0c0a12;
+        border-radius: 12px;
+        box-shadow: 0 8px 40px rgba(0, 0, 0, 0.55);
+        touch-action: none;
+        max-width: 92vw;
+        height: auto;
+      }
+      .hint { color: var(--dim); font-size: 0.8rem; margin-top: 12px; text-align: center; }
+      .win {
+        margin-top: 16px;
+        text-align: center;
+        background: rgba(255, 207, 107, 0.08);
+        border: 1px solid rgba(255, 207, 107, 0.25);
+        border-radius: 12px;
+        padding: 16px 20px;
+        max-width: 340px;
+        display: none;
+      }
+      .win.show { display: block; }
+      .win h2 { margin: 0 0 6px; font-size: 1.2rem; }
+      .lanterns { font-size: 1.4rem; letter-spacing: 3px; margin: 6px 0; }
+      button {
+        font-family: inherit;
+        font-size: 0.95rem;
+        color: #241b2c;
+        background: var(--glow);
+        border: none;
+        border-radius: 8px;
+        padding: 9px 16px;
+        margin-top: 10px;
+        cursor: pointer;
+        transition: transform 0.08s ease;
+      }
+      button:active { transform: scale(0.96); }
+      .copied { color: var(--glow); font-size: 0.8rem; height: 1em; margin-top: 6px; }
+    </style>
+  </head>
+  <body>
+    <h1>🏮 Daily Lantern Maze</h1>
+    <div class="sub" id="sub">Loading today's labyrinth…</div>
+    <div class="hud">
+      <span>Steps <b id="steps">0</b></span>
+      <span>Par <b id="par">–</b></span>
+      <span>Streak <b id="streak">0</b></span>
+    </div>
+    <canvas id="board" width="560" height="560"></canvas>
+    <div class="hint">
+      Move with arrow keys / WASD — or swipe on the board.<br />
+      Your lantern only lights the way one step at a time. Find the ✦ exit.
+    </div>
+
+    <div class="win" id="win">
+      <h2>You found the exit!</h2>
+      <div class="lanterns" id="winLanterns"></div>
+      <div id="winSummary"></div>
+      <button id="shareBtn">Copy result</button>
+      <div class="copied" id="copied"></div>
+    </div>
+
+    <script src="maze.js"></script>
+    <script>
+      (function () {
+        "use strict";
+        var M = window.LanternMaze;
+
+        // Deterministic per calendar day (local date), shared by all players.
+        function todayStr() {
+          var d = new Date();
+          var y = d.getFullYear();
+          var m = String(d.getMonth() + 1).padStart(2, "0");
+          var day = String(d.getDate()).padStart(2, "0");
+          return y + "-" + m + "-" + day;
+        }
+
+        var DATE = todayStr();
+        var PUZZLE = M.puzzleNumberFor(DATE);
+        var SIZE = 15; // maze is SIZE x SIZE cells
+        var maze = M.generateMaze(SIZE, SIZE, "lantern-" + DATE);
+        var par = M.shortestPath(maze).length - 1;
+
+        var canvas = document.getElementById("board");
+        var ctx = canvas.getContext("2d");
+        var CELL = canvas.width / SIZE;
+
+        var LIGHT = 1.6; // lantern radius in cells
+        var player = { x: 0, y: 0 };
+        var explored = {}; // cells the lantern has ever touched
+        var steps = 0;
+        var solved = false;
+
+        document.getElementById("sub").textContent = "Puzzle #" + PUZZLE + " · " + DATE;
+        document.getElementById("par").textContent = par;
+
+        // --- Streak bookkeeping (local only) --------------------------------
+        var STORE = "lanternMaze";
+        function loadStore() {
+          try {
+            return JSON.parse(localStorage.getItem(STORE)) || {};
+          } catch (e) {
+            return {};
+          }
+        }
+        function saveStore(s) {
+          try {
+            localStorage.setItem(STORE, JSON.stringify(s));
+          } catch (e) {}
+        }
+        function yesterdayStr() {
+          var d = new Date();
+          d.setDate(d.getDate() - 1);
+          var y = d.getFullYear();
+          var m = String(d.getMonth() + 1).padStart(2, "0");
+          var day = String(d.getDate()).padStart(2, "0");
+          return y + "-" + m + "-" + day;
+        }
+        var store = loadStore();
+        document.getElementById("streak").textContent = store.streak || 0;
+        if (store.lastDate === DATE && store.lastSteps) {
+          // Already solved today — restore the finished state.
+          steps = store.lastSteps;
+          player = { x: SIZE - 1, y: SIZE - 1 };
+          for (var ex = 0; ex < SIZE; ex++)
+            for (var ey = 0; ey < SIZE; ey++) explored[ex + "," + ey] = true;
+          solved = true;
+        }
+
+        function markStreakSolved() {
+          var s = loadStore();
+          if (s.lastDate === DATE) return; // already counted today
+          var newStreak = s.lastDate === yesterdayStr() ? (s.streak || 0) + 1 : 1;
+          saveStore({ lastDate: DATE, streak: newStreak, lastSteps: steps });
+          document.getElementById("streak").textContent = newStreak;
+        }
+
+        // --- Rendering ------------------------------------------------------
+        function lit(x, y) {
+          var dx = x - player.x;
+          var dy = y - player.y;
+          return Math.sqrt(dx * dx + dy * dy) <= LIGHT + 0.001;
+        }
+
+        function draw() {
+          ctx.fillStyle = "#0c0a12";
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+          for (var y = 0; y < SIZE; y++) {
+            for (var x = 0; x < SIZE; x++) {
+              var key = x + "," + y;
+              var isLit = lit(x, y);
+              if (isLit) explored[key] = true;
+              if (!explored[key]) continue;
+
+              var px = x * CELL;
+              var py = y * CELL;
+
+              // Floor tint: bright under the lantern, dim once remembered.
+              ctx.fillStyle = isLit ? "rgba(255,207,107,0.14)" : "rgba(120,110,90,0.06)";
+              ctx.fillRect(px, py, CELL, CELL);
+
+              // Exit marker.
+              if (x === SIZE - 1 && y === SIZE - 1) {
+                ctx.fillStyle = isLit ? "#ffcf6b" : "rgba(255,207,107,0.35)";
+                ctx.font = Math.floor(CELL * 0.7) + "px serif";
+                ctx.textAlign = "center";
+                ctx.textBaseline = "middle";
+                ctx.fillText("✦", px + CELL / 2, py + CELL / 2 + 1);
+              }
+
+              // Walls.
+              var c = maze.cells[y * SIZE + x];
+              ctx.strokeStyle = isLit ? "rgba(255,225,170,0.85)" : "rgba(150,135,105,0.3)";
+              ctx.lineWidth = 2;
+              ctx.beginPath();
+              if (c.n) { ctx.moveTo(px, py); ctx.lineTo(px + CELL, py); }
+              if (c.s) { ctx.moveTo(px, py + CELL); ctx.lineTo(px + CELL, py + CELL); }
+              if (c.w) { ctx.moveTo(px, py); ctx.lineTo(px, py + CELL); }
+              if (c.e) { ctx.moveTo(px + CELL, py); ctx.lineTo(px + CELL, py + CELL); }
+              ctx.stroke();
+            }
+          }
+
+          // The lantern-bearer.
+          var gx = player.x * CELL + CELL / 2;
+          var gy = player.y * CELL + CELL / 2;
+          var grad = ctx.createRadialGradient(gx, gy, 1, gx, gy, CELL * 0.8);
+          grad.addColorStop(0, "rgba(255,207,107,0.55)");
+          grad.addColorStop(1, "rgba(255,207,107,0)");
+          ctx.fillStyle = grad;
+          ctx.fillRect(gx - CELL, gy - CELL, CELL * 2, CELL * 2);
+          ctx.fillStyle = "#fff4d6";
+          ctx.font = Math.floor(CELL * 0.62) + "px serif";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText("🏮", gx, gy + 1);
+        }
+
+        // --- Movement -------------------------------------------------------
+        function tryMove(dir) {
+          if (solved) return;
+          var moved = false;
+          if (dir === "n" && !maze.cells[player.y * SIZE + player.x].n) { player.y--; moved = true; }
+          if (dir === "s" && !maze.cells[player.y * SIZE + player.x].s) { player.y++; moved = true; }
+          if (dir === "w" && !maze.cells[player.y * SIZE + player.x].w) { player.x--; moved = true; }
+          if (dir === "e" && !maze.cells[player.y * SIZE + player.x].e) { player.x++; moved = true; }
+          if (!moved) return;
+          steps++;
+          document.getElementById("steps").textContent = steps;
+          if (player.x === SIZE - 1 && player.y === SIZE - 1) finish();
+          draw();
+        }
+
+        function finish() {
+          solved = true;
+          markStreakSolved();
+          showWin();
+        }
+
+        function showWin() {
+          var rating = M.ratingFor(steps, par);
+          var lanterns = "";
+          for (var i = 0; i < 5; i++) lanterns += i < rating ? "🏮" : "▪️";
+          document.getElementById("winLanterns").textContent = lanterns;
+          document.getElementById("winSummary").textContent =
+            "Exit in " + steps + " steps · par " + par;
+          document.getElementById("win").classList.add("show");
+          document.getElementById("steps").textContent = steps;
+        }
+
+        document.addEventListener("keydown", function (e) {
+          var k = e.key.toLowerCase();
+          var dir =
+            k === "arrowup" || k === "w" ? "n" :
+            k === "arrowdown" || k === "s" ? "s" :
+            k === "arrowleft" || k === "a" ? "w" :
+            k === "arrowright" || k === "d" ? "e" : null;
+          if (dir) { e.preventDefault(); tryMove(dir); }
+        });
+
+        // Swipe controls.
+        var touchStart = null;
+        canvas.addEventListener("touchstart", function (e) {
+          touchStart = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+        }, { passive: true });
+        canvas.addEventListener("touchend", function (e) {
+          if (!touchStart) return;
+          var t = e.changedTouches[0];
+          var dx = t.clientX - touchStart.x;
+          var dy = t.clientY - touchStart.y;
+          if (Math.abs(dx) < 18 && Math.abs(dy) < 18) return;
+          if (Math.abs(dx) > Math.abs(dy)) tryMove(dx > 0 ? "e" : "w");
+          else tryMove(dy > 0 ? "s" : "n");
+          touchStart = null;
+        }, { passive: true });
+
+        document.getElementById("shareBtn").addEventListener("click", function () {
+          var s = loadStore();
+          var text = M.shareText({
+            puzzle: PUZZLE,
+            steps: steps,
+            par: par,
+            streak: s.streak || 0,
+          });
+          var done = function () {
+            document.getElementById("copied").textContent = "Copied to clipboard!";
+          };
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(done, function () {
+              window.prompt("Copy your result:", text);
+            });
+          } else {
+            window.prompt("Copy your result:", text);
+          }
+        });
+
+        if (solved) showWin();
+        draw();
+      })();
+    </script>
+  </body>
+</html>
